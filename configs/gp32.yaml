@@ -1,0 +1,28 @@
+model:
+  d_in: 1
+  dim: 256
+  depth: 8
+  heads: 4
+  ff_mult: 4
+  dropout: 0.0
+  window: null
+diffusion:
+  schedule: cosine
+  parameterization: v
+  loss_weight: none
+train:
+  data_path: data/gp.npy
+  normalization: global
+  batch_size: 256
+  noise_samples: 4
+  lr: 3.0e-4
+  warmup_steps: 1000
+  max_steps: 20000
+  ema_decay: 0.999
+  precision: bf16
+  run_dir: runs/gp32
+sample:
+  num_samples: 2048
+  batch_size: 2048
+  steps: 50
+  eta: 0.0

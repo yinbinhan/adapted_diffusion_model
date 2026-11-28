@@ -1,0 +1,25 @@
+model:
+  d_in: 1
+  dim: 256
+  depth: 8
+  heads: 4
+  ff_mult: 4
+  window: null
+diffusion:
+  schedule: cosine
+  parameterization: v
+train:
+  data_path: data/arma.npy
+  normalization: global
+  batch_size: 64
+  noise_samples: 2
+  lr: 3.0e-4
+  warmup_steps: 1000
+  max_steps: 20000
+  ema_decay: 0.999
+  precision: bf16
+  run_dir: runs/arma500
+sample:
+  num_samples: 1024
+  batch_size: 1024
+  steps: 50
