@@ -4,8 +4,6 @@ Official implementation of the paper: [Diffusion Models for Adaptive Sequential 
 
 This repository builds upon [diffusion factor model](https://github.com/xymmmm00/diffusion_factor_model).
 
-Generates sequences $x = (x^1, \dots, x^H)$ one element at a time, each element conditioned on the elements before it.
-
 ## Install
 
 ```bash
