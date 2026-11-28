@@ -2,163 +2,92 @@
 
 Official implementation of the paper: [Diffusion Models for Adaptive Sequential Data Generation](https://arxiv.org/abs/2606.06007)
 
-<!-- <p align="center">
-  <img src="assets/demo.png" alt="Diffusion Factor Model demo" width="700"/>
-</p> -->
-
-A sequential diffusion framework for modeling and generating sequential data with applications in finance.
-
 This repository builds upon [diffusion factor model](https://github.com/xymmmm00/diffusion_factor_model).
 
+The model generates a sequence $x = (x^1, \dots, x^H)$ one element at a time. Element $x^h$ is drawn
+by a reverse diffusion whose denoiser conditions on the already generated history $x^{[1:h)}$, so each
+generated value depends only on the past. One causal transformer parameterizes the denoisers of all
+positions.
 
+- **Training** evaluates every position of a sequence in one forward pass: clean history tokens and
+  one noisy token per position, with an attention mask that lets the noisy token of position $h$ see
+  only the clean tokens before $h$ (FlexAttention on GPU).
+- **Generation** caches the keys and values of the clean history, so each denoising step processes a
+  single token.
+- Rotary position embeddings, no fixed sequence length; elements may be vectors ($x^h \in \mathbb{R}^d$).
+- Optional history window: condition on the last $W$ elements only (`model.window`, off by default).
 
-## Overview
-
-This repository trains a **transformer + sequential Gaussian diffusion** model downstream finantial applications (distribution matching, ARMA models, Gaussian processes and mean-variance portfolio optimization).
-
-Compared with earlier versions in the commit history, the current training workflow adds:
-
-- Sequential transformer-based diffusion training
-- Sampling window controls for partial-sequence generation
-- Optional prefix conditioning during sampling
-- Optional checkpoint loading and sampling-only runs
-- Reproducibility metadata (commit hash, dirty status, CLI/config snapshot)
-- Optional architectural controls such as BOS token and ALiBi-style positional bias (via config)
-
-## Repository structure
-
-```text
-.
-├── config/                         # Hyperparameters and runtime paths
-├── diffusion_factor_model/         # Core model, diffusion process, trainer
-├── eval/                           # Evaluation modules and notebooks
-├── simulation_experiment_data/     # Example simulation training data
-├── empirical_analysis_data/        # Example empirical training data
-├── train.py                        # Main entry point for training/sampling
-├── model_results/                  # Created automatically (checkpoints + run metadata)
-└── samples/                        # Created automatically (generated .npy batches)
-```
-
-## Installation
+## Install
 
 ```bash
-git clone https://github.com/yinbinhan/adapted_diffusion_model.git
-cd adapted_diffusion_model
-pip install -r requirements.txt
+pip install -e .            # torch >= 2.5
+pip install -e ".[dev]"     # tests, lint, type check
 ```
 
-## Data format
+## Data
 
-`train.py` expects a NumPy array saved as `.npy` with shape:
-
-- `(num_samples, sequence_length)` (recommended)
-- `(sequence_length,)` (auto-expanded to one sample)
-- Higher-dimensional arrays are flattened to `(num_samples, -1)`
-
-Examples are included at:
-
-- `simulation_experiment_data/training_data_example.npy`
-- `empirical_analysis_data/training_data_example.npy`
-
-## Training and sampling
-
-Minimal run:
+A `.npy` array of shape `(N, H)` or `(N, H, d)`. Synthetic examples:
 
 ```bash
-python train.py \
-  --data_path simulation_experiment_data/training_data_example.npy \
-  --seed 42 \
-  --gpu 0
+python scripts/make_synthetic.py gp   --out data/gp.npy   --n 2048 --length 32
+python scripts/make_synthetic.py arma --out data/arma.npy --n 2048 --length 500
 ```
 
-Run with explicit controls:
+## Train
 
 ```bash
-python train.py \
-  --data_path empirical_analysis_data/training_data_example.npy \
-  --seed 42 \
-  --gpu 0 \
-  --epochs 500 \
-  --num_samples 1024 \
-  --sample_window_start 0 \
-  --sample_window_length 256 \
-  --save_timesteps 20 50 100
+python scripts/train.py --config configs/gp32.yaml
+python scripts/train.py --config configs/gp32.yaml --set train.max_steps=5000 model.window=8
+python scripts/train.py --config configs/gp32.yaml --resume runs/gp32/checkpoints/latest.pt
+accelerate launch scripts/train.py --config configs/gp32.yaml      # multi-GPU
 ```
 
-Conditioned sampling (prefix known, remainder generated):
+A run directory contains `config.yaml`, `meta.json` (command line, data path and SHA-256, git state),
+`metrics.jsonl`, and `checkpoints/`. A checkpoint stores the model, EMA weights, optimizer, LR
+schedule, normalization statistics, RNG state and configuration; it is sufficient to resume training or
+to sample.
+
+## Sample
 
 ```bash
-python train.py \
-  --data_path empirical_analysis_data/training_data_example.npy \
-  --conditioning_path empirical_analysis_data/training_data_example.npy \
-  --conditioning_length 64 \
-  --gpu 0
+python scripts/sample.py --ckpt runs/gp32/checkpoints/latest.pt --out samples.npy --num_samples 2048
+python scripts/sample.py --ckpt ... --out cond.npy --prefix_path data/gp.npy --prefix_len 16 --horizon 16
 ```
 
-Sampling-only from a saved checkpoint:
+Options: `--steps` (network evaluations per element), `--solver` (`dpmpp2m`, default: deterministic
+second order; `ddim`), `--eta` (DDIM noise level: 0 deterministic, 1 stochastic), `--horizon`
+(may exceed the training length), `--raw_weights` (instead of EMA), `--fp32` and `--no_compile` (on CUDA
+the denoising step runs in bf16 as a compiled CUDA graph by default). Output is in data units.
+
+From Python:
+
+```python
+from adseq.generate import generate
+from adseq.trainer import load_model
+
+model, schedule, normalizer, cfg = load_model("runs/gp32/checkpoints/latest.pt", device="cuda")
+x = generate(model, schedule, cfg.diffusion.parameterization, horizon=64, batch_size=512, steps=50)
+x = normalizer.inverse(x)
+```
+
+## Configuration
+
+`configs/*.yaml` sets four sections; every field can be overridden with `--set section.key=value`.
+
+| Section | Main fields |
+|---|---|
+| `model` | `d_in`, `dim`, `depth`, `heads`, `ff_mult`, `window`, `attention` (`auto`/`flex`/`sdpa`) |
+| `diffusion` | `schedule` (`cosine`, `ou`), `parameterization` (`v`, `eps`, `x0`), `loss_weight` |
+| `train` | `data_path`, `normalization` (`global`, `per_position`, `none`), `batch_size` (per process), `noise_samples`, `lr`, `warmup_steps`, `max_steps`, `grad_accum`, `ema_decay`, `precision` (`bf16`, `fp16`, `fp32`) |
+| `sample` | `num_samples`, `steps`, `eta`, `horizon`, `prefix_path`, `prefix_len`, `use_ema` |
+
+## Tests
 
 ```bash
-python train.py \
-  --data_path empirical_analysis_data/training_data_example.npy \
-  --checkpoint_path model_results/<experiment_id>/model-*.pt \
-  --skip_training \
-  --gpu 0
+pytest                     # fast CPU suite
+pytest -m "slow or gpu"    # GPU checks, including a Gaussian-process test against the Bayes-optimal denoiser
+python benchmarks/benchmark.py
 ```
-
-## CLI arguments (`train.py`)
-
-- `--data_path` (required): training data `.npy` path
-- `--seed`: random seed (default from `config`)
-- `--num_samples`: truncate training set to first N samples
-- `--gpu`: CUDA device id (sets `CUDA_VISIBLE_DEVICES`)
-- `--epochs`: override config epoch count
-- `--save_timesteps`: save selected denoising timesteps during sampling
-- `--sample_window_start`: start index (inclusive) for training/sampling window
-- `--sample_window_length`: number of indices in the selected window
-- `--conditioning_path`: optional conditioning sequence `.npy`
-- `--conditioning_length`: conditioned prefix length
-- `--checkpoint_path`: checkpoint to load before training/sampling
-- `--skip_training`: skip optimization and run sampling only (requires checkpoint)
-
-## Outputs and reproducibility
-
-Each run creates an experiment directory under `model_results/dfm_<data>_ts<timestamp>_seed<seed>/` and stores:
-
-- model checkpoints
-- `commit_hash.txt`
-- `run_config.json` (CLI args + config snapshot)
-- `git_status.txt` and `git_diff.patch` when running on a dirty working tree
-
-Generated samples are saved under `samples/<experiment_id>/sample_batch*.npy`.
-
-## Evaluation
-
-Evaluation utilities live in `eval/`, including:
-
-- `simulation_eval.py` for simulation distribution/subspace checks
-- `mean_cov.py` for mean-covariance estimation helpers
-- `mv_portfolio_eval.py` for mean-variance portfolio metrics
-- `ft_portfolio_eval.py` for factor-timing portfolio evaluation
-- notebooks (`ARMA.ipynb`, `GP.ipynb`, `QQplot.ipynb`) for exploratory analyses
-
-<!-- <p align="center">
-  <img src="assets/distribution_example.png" alt="distribution example" width="700"/>
-</p>
-
-<p align="center">
-  <img src="assets/portfolio_example.png" alt="portfolio example" width="700"/>
-</p> -->
-
-<!-- ## Citation
-
-```bibtex
-@article{chen2025diffusion,
-  title={Diffusion Factor Models: Generating High-Dimensional Returns with Factor Structure},
-  author={Chen, Minshuo and Xu, Renyuan and Xu, Yumin and Zhang, Ruixun},
-  journal={arXiv preprint arXiv:2504.06566},
-  year={2025}
-}
-``` -->
 
 ## Citation
 
