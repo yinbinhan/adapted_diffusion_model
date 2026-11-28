@@ -242,7 +242,7 @@ class CausalDenoiser(nn.Module):
         key = (H, K, str(device))
         if key not in self._block_masks:
             self._block_masks[key] = create_block_mask(
-                train_mask_mod(H), B=None, H=None, Q_LEN=n, KV_LEN=n, device=device
+                train_mask_mod(H), B=None, H=None, Q_LEN=n, KV_LEN=n, device=str(device)
             )
         return self._block_masks[key]
 
