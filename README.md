@@ -2,8 +2,6 @@
 
 Official implementation of the paper: [Diffusion Models for Adaptive Sequential Data Generation](https://arxiv.org/abs/2606.06007)
 
-This repository builds upon [diffusion factor model](https://github.com/xymmmm00/diffusion_factor_model).
-
 ## Install
 
 ```bash
